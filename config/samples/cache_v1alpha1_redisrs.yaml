@@ -1,0 +1,10 @@
+apiVersion: cache.numeez.dev/v1alpha1
+kind: RedisRS
+metadata:
+  labels:
+    app.kubernetes.io/name: redis-rs-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: redisrs-sample
+spec:
+  storage: 2Gi
+  

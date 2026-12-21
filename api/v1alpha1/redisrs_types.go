@@ -36,7 +36,6 @@ type RedisRSSpec struct {
 	// +optional
 	Image string `json:"image,omitempty"`
 
-	
 	// +kubebuilder:default="1Gi"
 	// +optional
 	Storage resource.Quantity `json:"storage,omitempty"`

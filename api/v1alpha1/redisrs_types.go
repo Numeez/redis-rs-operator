@@ -38,7 +38,8 @@ type RedisRSSpec struct {
 
 	// +kubebuilder:default="1Gi"
 	// +optional
-	Storage resource.Quantity `json:"storage,omitempty"`
+	// +kubebuilder:validation:XIntOrString
+	Storage resource.Quantity `json:"storage,omitempty,omitzero"`
 }
 
 // RedisRSStatus defines the observed state of RedisRS.

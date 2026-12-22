@@ -19,12 +19,16 @@ package controller
 import (
 	"context"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	cachev1alpha1 "github.com/Numeez/redis-rs-operator/api/v1alpha1"
+	"github.com/Numeez/redis-rs-operator/api/v1alpha1"
 )
 
 // RedisRSReconciler reconciles a RedisRS object
@@ -47,17 +51,63 @@ type RedisRSReconciler struct {
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.25.0/pkg/reconcile
 func (r *RedisRSReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	_ = logf.FromContext(ctx)
+	log := logf.FromContext(ctx)
 
-	// TODO(user): your logic here
+	var rr v1alpha1.RedisRS
+	if err := r.Get(ctx, req.NamespacedName, &rr); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
 
+	if err := r.ensureService(ctx, &rr, headlessService(&rr)); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.ensureService(ctx, &rr, service(&rr)); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.ensureStatefulSet(ctx, &rr); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	log.Info("reconciled", "redisrs", req.NamespacedName)
 	return ctrl.Result{}, nil
+}
+
+func (r *RedisRSReconciler) ensureService(ctx context.Context, rr *v1alpha1.RedisRS, desired *corev1.Service) error {
+	svc := &corev1.Service{ObjectMeta: v1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
+		if svc.CreationTimestamp.IsZero() {
+			svc.Spec.ClusterIP = desired.Spec.ClusterIP
+		}
+		svc.Labels = desired.Labels
+		svc.Spec.Selector = desired.Spec.Selector
+		svc.Spec.Ports = desired.Spec.Ports
+		return controllerutil.SetControllerReference(rr, svc, r.Scheme)
+	})
+	return err
+}
+
+func (r *RedisRSReconciler) ensureStatefulSet(ctx context.Context, rr *v1alpha1.RedisRS) error {
+	desired := statefulSet(rr)
+	sts := &appsv1.StatefulSet{ObjectMeta: v1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, sts, func() error {
+		sts.Labels = desired.Labels
+		if sts.CreationTimestamp.IsZero() {
+			sts.Spec = desired.Spec
+		} else {
+			sts.Spec.Replicas = desired.Spec.Replicas
+			sts.Spec.Template = desired.Spec.Template
+		}
+		return controllerutil.SetControllerReference(rr, sts, r.Scheme)
+	})
+	return err
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *RedisRSReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&cachev1alpha1.RedisRS{}).
+		For(&v1alpha1.RedisRS{}).
+		Owns(&appsv1.StatefulSet{}).
+		Owns(&corev1.Service{}).
 		Named("redisrs").
 		Complete(r)
 }

@@ -9,7 +9,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/utils/ptr"
 )
 
 const (
@@ -17,6 +16,7 @@ const (
 	metricsPort = 9001
 	dataVolume  = "data"
 	dataPath    = "/data"
+	redis       = "redis"
 )
 
 func labelsFor(rr *v1alpha1.RedisRS) map[string]string {
@@ -38,9 +38,9 @@ func headlessService(rr *v1alpha1.RedisRS) *corev1.Service {
 			Selector:  labelsFor(rr),
 			Ports: []corev1.ServicePort{
 				{
-					Name:       "redis",
+					Name:       redis,
 					Port:       6969,
-					TargetPort: intstr.FromString("redis"),
+					TargetPort: intstr.FromString(redis),
 				},
 			},
 		},
@@ -59,9 +59,9 @@ func service(rr *v1alpha1.RedisRS) *corev1.Service {
 			Selector: labelsFor(rr),
 			Ports: []corev1.ServicePort{
 				{
-					Name:       "redis",
+					Name:       redis,
 					Port:       6969,
-					TargetPort: intstr.FromString("redis"),
+					TargetPort: intstr.FromString(redis),
 				},
 				{
 					Name:       "metrics",
@@ -81,7 +81,7 @@ func statefulSet(rr *v1alpha1.RedisRS) *appsv1.StatefulSet {
 			Labels:    labelsFor(rr),
 		},
 		Spec: appsv1.StatefulSetSpec{
-			Replicas:    ptr.To(int32(1)),
+			Replicas:    new(int32(1)),
 			ServiceName: rr.Name + "-headless",
 			Selector:    &v1.LabelSelector{MatchLabels: labelsFor(rr)},
 			Template: corev1.PodTemplateSpec{
@@ -120,7 +120,7 @@ func redisContainer(rr *v1alpha1.RedisRS) corev1.Container {
 		Image:           rr.Spec.Image,
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		Ports: []corev1.ContainerPort{
-			{Name: "redis", ContainerPort: redisPort},
+			{Name: redis, ContainerPort: redisPort},
 			{Name: "metrics", ContainerPort: metricsPort},
 		},
 		Env: []corev1.EnvVar{

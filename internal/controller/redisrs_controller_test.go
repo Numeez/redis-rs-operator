@@ -21,6 +21,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -82,6 +84,37 @@ var _ = Describe("RedisRS Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
 			// Example: If you expect a certain status condition after reconciliation, verify it here.
+
+			By("creating the StatefulSet with the right spec")
+			sts := &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, typeNamespacedName, sts)).To(Succeed())
+			Expect(sts.Spec.ServiceName).To(Equal(resourceName + "-headless"))
+			Expect(*sts.Spec.Replicas).To(Equal(int32(1)))
+			Expect(sts.Spec.Template.Spec.Containers[0].Image).To(Equal("redis-rs:slim"))
+			storage := sts.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests[corev1.ResourceStorage]
+			Expect(storage.String()).To(Equal("1Gi"))
+
+			By("creating the headless Service")
+			headless := &corev1.Service{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{
+				Name:      resourceName + "-headless",
+				Namespace: "default",
+			}, headless)).To(Succeed())
+			Expect(headless.Spec.ClusterIP).To(Equal(corev1.ClusterIPNone))
+
+			By("creating the normal Service")
+			normal := &corev1.Service{}
+			Expect(k8sClient.Get(ctx, typeNamespacedName, normal)).To(Succeed())
+			Expect(normal.Spec.Ports).To(HaveLen(2))
+			Expect(normal.Spec.Ports[0].Name).To(Equal("redis"))
+			Expect(normal.Spec.Ports[1].Name).To(Equal("metrics"))
+
+			By("setting the RedisRS as the owner")
+			rr := &cachev1alpha1.RedisRS{}
+			Expect(k8sClient.Get(ctx, typeNamespacedName, rr)).To(Succeed())
+			Expect(metav1.IsControlledBy(sts, rr)).To(BeTrue())
+			Expect(rr.Status.Endpoint).To(Equal(resourceName + ":6969"))
+
 		})
 	})
 })

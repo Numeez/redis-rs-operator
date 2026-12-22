@@ -1,121 +1,144 @@
 # redis-rs-operator
-// TODO(user): Add simple overview of use/purpose
 
-## Description
-// TODO(user): An in-depth paragraph about your project and overview of use
+A Kubernetes operator, written in Go with [kubebuilder](https://book.kubebuilder.io/), that runs
+[redis-rs](https://github.com/Numeez/redis-rs) (a Redis-like database written in Rust) from a single custom resource.
 
-## Getting Started
+You write this:
 
-### Prerequisites
-- go version v1.24.6+
-- docker version 17.03+.
-- kubectl version v1.11.3+.
-- Access to a Kubernetes v1.11.3+ cluster.
-
-### To Deploy on the cluster
-**Build and push your image to the location specified by `IMG`:**
-
-```sh
-make docker-build docker-push IMG=<some-registry>/redis-rs-operator:tag
+```yaml
+apiVersion: cache.numeez.dev/v1alpha1
+kind: RedisRS
+metadata:
+  name: redisrs-sample
+spec:
+  storage: 2Gi
 ```
 
-**NOTE:** This image ought to be published in the personal registry you specified.
-And it is required to have access to pull the image from the working environment.
-Make sure you have the proper permission to the registry if the above commands don’t work.
+and the operator creates and maintains everything needed to run it:
 
-**Install the CRDs into the cluster:**
+```
+$ kubectl get rrs
+NAME             READY   ENDPOINT              AGE
+redisrs-sample   1       redisrs-sample:6969   5s
+```
+
+## What it manages
+
+For each `RedisRS`, the reconcile loop ensures these objects exist and match the spec:
+
+| Object | Name | Purpose |
+|---|---|---|
+| StatefulSet | `<name>` | One redis-rs pod with a stable identity (`<name>-0`) |
+| PersistentVolumeClaim | `data-<name>-0` | Snapshot storage, created from `volumeClaimTemplates` and sized by `spec.storage` |
+| Service | `<name>` | Stable address for clients and Prometheus (ports `redis` 6969, `metrics` 9001) |
+| Headless Service | `<name>-headless` | Per-pod DNS (`<name>-0.<name>-headless`) |
+
+```mermaid
+flowchart LR
+    CR[RedisRS] -->|reconcile| STS[StatefulSet]
+    CR -->|reconcile| SVC[Service]
+    CR -->|reconcile| HSVC[Headless Service]
+    STS --> POD[Pod name-0]
+    STS --> PVC[PVC data-name-0]
+```
+
+The pod runs with readiness and liveness probes on `GET /healthz`, CPU and memory requests, and a memory limit.
+
+## How it works
+
+- **Reconcile loop.** Each object is created or updated with `controllerutil.CreateOrUpdate`. Fields that
+  Kubernetes treats as immutable (a Service's `clusterIP`, a StatefulSet's selector, `serviceName` and
+  `volumeClaimTemplates`) are set only on creation; on update, only the replicas and pod template change.
+- **Ownership.** Every object gets an owner reference to its `RedisRS`. Deleting the `RedisRS` removes them
+  through Kubernetes garbage collection. The PVC is kept, so data survives.
+- **Self-healing.** The controller watches the objects it owns (`Owns(...)`), so a Service deleted by hand is
+  recreated within seconds.
+- **Status.** `status.readyReplicas` and `status.endpoint` are written through the status subresource, only
+  when they change. Print columns show them in `kubectl get rrs`.
+- **Defaults and validation.** `spec.image` defaults to `redis-rs:slim` and `spec.storage` to `1Gi`, both
+  applied by the API server from the CRD schema.
+- **Least privilege.** RBAC markers grant exactly what the controller uses: `RedisRS` (plus status),
+  StatefulSets and Services.
+
+## Spec
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `image` | string | `redis-rs:slim` | Container image for redis-rs |
+| `storage` | quantity | `1Gi` | Size of the persistent volume for snapshots |
+
+## Running on kind
+
+Prerequisites: Go 1.26+, Docker, kubectl, [kind](https://kind.sigs.k8s.io/).
+
+```sh
+kind create cluster --name redis-rs
+
+# The redis-rs image the operator will run (built from the redis-rs repo)
+kind load docker-image redis-rs:slim --name redis-rs
+
+# Build the operator image and load it into kind
+make docker-build IMG=redis-rs-operator:dev
+kind load docker-image redis-rs-operator:dev --name redis-rs
+
+# Install the CRD and deploy the operator
+make deploy IMG=redis-rs-operator:dev
+kubectl get pods -n redis-rs-operator-system
+
+# Create a RedisRS
+kubectl apply -f config/samples/cache_v1alpha1_redisrs.yaml
+kubectl get rrs,sts,svc,pvc,pods
+```
+
+Use a tag other than `:latest` for local images: Kubernetes always tries to pull `:latest` from a registry.
+
+To run the operator on your machine instead (it uses your kubeconfig):
 
 ```sh
 make install
+make run
 ```
 
-**Deploy the Manager to the cluster with the image specified by `IMG`:**
+### Clean up
 
 ```sh
-make deploy IMG=<some-registry>/redis-rs-operator:tag
-```
-
-> **NOTE**: If you encounter RBAC errors, you may need to grant yourself cluster-admin
-privileges or be logged in as admin.
-
-**Create instances of your solution**
-You can apply the samples (examples) from the config/sample:
-
-```sh
-kubectl apply -k config/samples/
-```
-
->**NOTE**: Ensure that the samples has default values to test it out.
-
-### To Uninstall
-**Delete the instances (CRs) from the cluster:**
-
-```sh
-kubectl delete -k config/samples/
-```
-
-**Delete the APIs(CRDs) from the cluster:**
-
-```sh
-make uninstall
-```
-
-**UnDeploy the controller from the cluster:**
-
-```sh
+kubectl delete -f config/samples/cache_v1alpha1_redisrs.yaml
 make undeploy
 ```
 
-## Project Distribution
-
-Following the options to release and provide this solution to the users.
-
-### By providing a bundle with all YAML files
-
-1. Build the installer for the image built and published in the registry:
+## Testing
 
 ```sh
-make build-installer IMG=<some-registry>/redis-rs-operator:tag
+make test
 ```
 
-**NOTE:** The makefile target mentioned above generates an 'install.yaml'
-file in the dist directory. This file contains all the resources built
-with Kustomize, which are necessary to install this project without its
-dependencies.
+The tests use [envtest](https://book.kubebuilder.io/reference/envtest.html), which runs a real API server and
+etcd without the other controllers. They create a `RedisRS` with no spec, run one reconcile, and check that:
 
-2. Using the installer
+- the StatefulSet has the headless Service name, 1 replica, the default image and a `1Gi` volume claim
+- the headless Service has `clusterIP: None`
+- the Service exposes the `redis` and `metrics` ports
+- the StatefulSet is controlled by the `RedisRS`
+- `status.endpoint` is set
 
-Users can just run 'kubectl apply -f <URL for YAML BUNDLE>' to install
-the project, i.e.:
+CI runs the tests and golangci-lint on every push.
 
-```sh
-kubectl apply -f https://raw.githubusercontent.com/<org>/redis-rs-operator/<tag or branch>/dist/install.yaml
-```
+## Lessons from building it
 
-### By providing a Helm Chart
+- **`omitzero`, not `omitempty`, for `resource.Quantity`.** A struct is never omitted by `omitempty`, so an unset
+  storage field was sent as `"0"`, the CRD default never applied, and the API server rejected the StatefulSet.
+  The envtest suite caught it.
+- **RBAC markers must be their own comment block.** Without a blank line before the `Reconcile` doc comment,
+  controller-gen skipped them. It went unnoticed with `make run` (admin credentials) and failed with
+  `forbidden` once the operator ran in the cluster as a ServiceAccount.
+- **Kinds ending in "s" pluralize differently** across tools (`redisrs` vs `redisrses`). The
+  `+kubebuilder:resource:path=redisrs` marker sets the plural explicitly.
 
-1. Build the chart using the optional helm plugin
+## Limitations
 
-```sh
-kubebuilder edit --plugins=helm/v2-alpha
-```
-
-2. See that a chart was generated under 'dist/chart', and users
-can obtain this solution from there.
-
-**NOTE:** If you change the project, you need to update the Helm Chart
-using the same command above to sync the latest changes. Furthermore,
-if you create webhooks, you need to use the above command with
-the '--force' flag and manually ensure that any custom configuration
-previously added to 'dist/chart/values.yaml' or 'dist/chart/manager/manager.yaml'
-is manually re-applied afterwards.
-
-## Contributing
-// TODO(user): Add detailed information on how you would like others to contribute to this project
-
-**NOTE:** Run `make help` for more information on all potential `make` targets
-
-More information can be found via the [Kubebuilder Documentation](https://book.kubebuilder.io/introduction.html)
+- One replica per `RedisRS`; redis-rs has no replication yet.
+- No backups or upgrade checks: changing `spec.image` rolls the pod directly.
+- `spec.storage` is fixed after creation, because `volumeClaimTemplates` is immutable.
 
 ## License
 
@@ -132,4 +155,3 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
-

@@ -18,9 +18,11 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -40,7 +42,8 @@ type RedisRSReconciler struct {
 // +kubebuilder:rbac:groups=cache.numeez.dev,resources=redisrs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cache.numeez.dev,resources=redisrs/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=cache.numeez.dev,resources=redisrs/finalizers,verbs=update
-
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 // TODO(user): Modify the Reconcile function to compare the state specified by
@@ -64,10 +67,18 @@ func (r *RedisRSReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err := r.ensureService(ctx, &rr, service(&rr)); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.ensureStatefulSet(ctx, &rr); err != nil {
+	sts, err := r.ensureStatefulSet(ctx, &rr)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-
+	before := rr.Status.DeepCopy()
+	rr.Status.ReadyReplicas = sts.Status.ReadyReplicas
+	rr.Status.Endpoint = fmt.Sprintf("%s:%d", rr.Name, redisPort)
+	if !equality.Semantic.DeepEqual(before, &rr.Status) {
+		if err := r.Status().Update(ctx, &rr); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	log.Info("reconciled", "redisrs", req.NamespacedName)
 	return ctrl.Result{}, nil
 }
@@ -86,7 +97,7 @@ func (r *RedisRSReconciler) ensureService(ctx context.Context, rr *v1alpha1.Redi
 	return err
 }
 
-func (r *RedisRSReconciler) ensureStatefulSet(ctx context.Context, rr *v1alpha1.RedisRS) error {
+func (r *RedisRSReconciler) ensureStatefulSet(ctx context.Context, rr *v1alpha1.RedisRS) (*appsv1.StatefulSet, error) {
 	desired := statefulSet(rr)
 	sts := &appsv1.StatefulSet{ObjectMeta: v1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, sts, func() error {
@@ -99,7 +110,7 @@ func (r *RedisRSReconciler) ensureStatefulSet(ctx context.Context, rr *v1alpha1.
 		}
 		return controllerutil.SetControllerReference(rr, sts, r.Scheme)
 	})
-	return err
+	return sts, err
 }
 
 // SetupWithManager sets up the controller with the Manager.

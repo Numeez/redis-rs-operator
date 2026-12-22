@@ -38,8 +38,7 @@ type RedisRSSpec struct {
 
 	// +kubebuilder:default="1Gi"
 	// +optional
-	// +kubebuilder:validation:XIntOrString
-	Storage resource.Quantity `json:"storage,omitempty,omitzero"`
+	Storage resource.Quantity `json:"storage,omitzero"`
 }
 
 // RedisRSStatus defines the observed state of RedisRS.
@@ -63,12 +62,17 @@ type RedisRSStatus struct {
 	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	ReadyReplicas int32  `json:"readyReplicas,omitempty"`
+	Endpoint      string `json:"endpoint,omitempty"`
 }
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=redisrs,singular=redisrs,shortName=rrs
-
+// +kubebuilder:printcolumn:name="Ready",type=integer,JSONPath=`.status.readyReplicas`
+// +kubebuilder:printcolumn:name="Endpoint",type=string,JSONPath=`.status.endpoint`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // RedisRS is the Schema for the redisrs API
 type RedisRS struct {
 	metav1.TypeMeta `json:",inline"`
